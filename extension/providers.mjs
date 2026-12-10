@@ -10,7 +10,7 @@ export function geminiPaths(index=0,captured=null){
   const prefix=index?`/u/${index}`:'';
   const app=prefix+'/app?authuser='+index;
   if(!captured?.signature||captured.signature.length>256||!/^[A-Za-z0-9+/_=\-]+$/.test(captured.signature))return {app,usage:null};
-  const variables=captured.variables||{g1Request:{entrypoints:['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER']},workspaceRequest:{recommendationsForSurfaceRequests:[]}};
+  const variables={g1Request:{entrypoints:['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER']},workspaceRequest:{recommendationsForSurfaceRequests:[]},...captured.variables};
   const query=new URLSearchParams({query_signature:captured.signature,variables:JSON.stringify(variables),authuser:String(index)});
   // Keep the native request's path family; some deployments use authuser with
   // a root RPC path, others include /u/N. Routing is always rebuilt for this seat.
@@ -127,7 +127,7 @@ export async function loadGemini(context,request,now=Date.now,dom=null,options={
       if(!dom)stop(error);
       if(triedJSON){state.jsonRetryAt=now()+30*60000;state.geminiQuery=null;}
       try{
-        const data=await dom({fresh:triedJSON});
+        const data=await dom();
         const at=data.observedAt||now();
         if(data.graphql){
           usage={...C.parseGemini(data.graphql,at),source:'Gemini captured GraphQL'};
@@ -149,7 +149,7 @@ export async function loadProvider(context,tabId,options){
   if(context.provider==='chatgpt')return loadBundle(undefined,undefined,options);
   if(context.provider==='grok')return loadGrok(context,kind=>requestGrok(tabId,kind),grokSession);
   const request=spec=>tabRequest(tabId,spec);
-  if(context.provider==='gemini')return loadGemini(context,request,Date.now,probeOptions=>scrapeGemini(tabId,context,probeOptions),{...options,discover:()=>discoverGemini(tabId,context)});
+  if(context.provider==='gemini')return loadGemini(context,request,Date.now,()=>scrapeGemini(tabId,context),{...options,discover:()=>discoverGemini(tabId,context)});
   if(context.provider==='claude')return loadClaude(context,request,async()=>{
     const cookie=await chrome.cookies.get({url:'https://claude.ai/',name:'sessionKey'});
     return cookie?.value?fingerprint(cookie.value):null;

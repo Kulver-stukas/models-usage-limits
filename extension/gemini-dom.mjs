@@ -1,11 +1,17 @@
 // Only the Usage surface is inspected. Missing/ambiguous percentages never
 // become zero. The native page also performs its own session-authenticated RPCs.
 export async function scrapeGeminiPage(context){
-  let frame=null,interval=null,timeout=null,waiting='Waiting for Usage document',network='Bridge not observed';
+  let waiting='Waiting for native metric cards',network='Bridge not observed';
   const startedAt=Date.now();
   const fail=(code,detail)=>({ok:false,error:code,detail});
   try{
-    if(location.hostname!=='gemini.google.com')return fail('context','Wrong origin');
+    function onAccountUsage(){
+      const route=location.pathname.match(/^\/(?:u\/(\d+)\/)?usage\/?$/);
+      const indices=[route?.[1],new URLSearchParams(location.search).get('authuser')].filter(v=>v!=null);
+      return location.hostname==='gemini.google.com'&&route&&
+        (indices.length?indices.every(v=>/^\d{1,3}$/.test(v)&&Number(v)===context.accountIndex):context.accountIndex===0);
+    }
+    if(!onAccountUsage())return fail('context','Wrong Usage page or Google account');
     async function identity(doc){
       let email='';
       for(const script of doc.scripts){
@@ -18,8 +24,6 @@ export async function scrapeGeminiPage(context){
       return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('').slice(0,24);
     }
     if(await identity(document)!==context.hint)return fail('context','Active account changed');
-    const native=await globalThis.__usageMeterGeminiBridge?.read(context.hint);
-    if(!context.fresh&&native&&native.observedAt>=startedAt-60000)return {ok:true,data:native};
     function percent(card){
       const matches=[...card.textContent.matchAll(/(\d{1,3}(?:[.,]\d+)?)\s*[%٪]/g)].map(m=>Number(m[1].replace(',','.'))).filter(n=>n>=0&&n<=100);
       if(matches.length===1)return matches[0];
@@ -58,63 +62,47 @@ export async function scrapeGeminiPage(context){
       const plan=/^(?:Google\s+)?(?:AI\s+)?Pro$/i.test(raw)?'pro':/^(?:Google\s+)?(?:AI\s+)?Ultra$/i.test(raw)?'ultra':/^Free$/i.test(raw)?'free':null;
       return {windows,plan,observedAt:Date.now()};
     }
-    async function check(doc){
-      const bridge=doc.defaultView?.__usageMeterGeminiBridge,info=bridge?.status();
+    let lastSample='',stableSince=0;
+    while(Date.now()-startedAt<6000){
+      if(!onAccountUsage()||await identity(document)!==context.hint)return fail('context','Usage page account changed');
+      const bridge=globalThis.__usageMeterGeminiBridge,info=bridge?.status();
       network=info?`bridge ${info.active?'active':'expired'}, RPCs ${info.matched}, HTTP ${info.http??'none'}, ${info.result}`:'Bridge not observed';
-      if(await identity(document)!==context.hint)throw new Error('context');
-      const hint=await identity(doc);
-      if(!hint){waiting='Waiting for verified Usage account';return null;}
-      if(hint!==context.hint)throw new Error('context');
       const captured=await bridge?.read(context.hint);
-      if(captured&&captured.observedAt>=startedAt-60000&&(!context.fresh||doc!==document))return captured;
-      const data=extract(doc);if(!data)return null;
-      return data;
+      if(captured&&captured.observedAt>=startedAt-60000)return {ok:true,data:captured};
+      const data=extract(document);
+      const sample=data?JSON.stringify(data.windows.map(w=>w.used)):'';
+      if(data)waiting='Waiting for stable numeric percentages';
+      if(sample!==lastSample){lastSample=sample;stableSince=Date.now();}
+      else if(data&&Date.now()-stableSince>=1000)return {ok:true,data};
+      await new Promise(resolve=>setTimeout(resolve,250));
     }
-    const onUsage=/\/(?:u\/\d+\/)?usage\/?$/.test(location.pathname);
-    if(onUsage&&!context.fresh){const direct=await check(document);if(direct)return {ok:true,data:direct};}
-    frame=document.createElement('iframe');frame.dataset.usageMeterProbe='gemini';
-    frame.setAttribute('aria-hidden','true');frame.tabIndex=-1;
-    Object.assign(frame.style,{position:'fixed',left:'0',top:'0',width:'1000px',height:'800px',opacity:'0.001',zIndex:'-2147483647',pointerEvents:'none',border:'0'});
-    const prefix=context.accountIndex?'/u/'+context.accountIndex:'';
-    frame.src=location.origin+prefix+'/usage';
-    return await new Promise(resolve=>{
-      let busy=false,done=false,lastSample='',stableSince=0;
-      const finish=value=>{if(done)return;done=true;resolve(value);};
-      const poll=async()=>{
-        if(busy||done)return;busy=true;
-        try{
-          const doc=frame.contentDocument;
-          if(doc?.body){const data=await check(doc);if(data){
-            if(data.graphql){finish({ok:true,data});return;}
-            const sample=JSON.stringify(data.windows.map(w=>w.used));
-            if(sample!==lastSample){lastSample=sample;stableSince=Date.now();}
-            else if(Date.now()-stableSince>=1000)finish({ok:true,data});
-          }}
-        }catch(e){if(e.message==='context')finish(fail('context','Usage page account mismatch'));}
-        finally{busy=false;}
-      };
-      frame.addEventListener('load',poll);frame.addEventListener('error',()=>finish(fail('network','Usage iframe failed to load')));
-      interval=setInterval(poll,500);timeout=setTimeout(()=>finish(fail('format',`Usage page: ${waiting} after 40s; ${network}`)),40000);
-      document.documentElement.append(frame);
-    });
-  }catch(e){return fail(e.message==='context'?'context':'network','Usage page inspection failed');}
-  finally{clearInterval(interval);clearTimeout(timeout);frame?.remove();}
+    return fail('format',`Usage page: ${waiting}; ${network}`);
+  }catch{return fail('network','Usage page inspection failed');}
 }
-export async function scrapeGemini(tabId,context,options={}){
-  // Reuse an existing native Usage tab before loading another copy of the SPA.
-  try{
-    const tabs=await chrome.tabs.query({url:['https://gemini.google.com/usage*','https://gemini.google.com/u/*/usage*']});
-    for(const tab of tabs){
-      if(tab.id===tabId)continue;
-      const probe=await chrome.scripting.executeScript({target:{tabId:tab.id},func:globalThis.LimitsCore.readPageContext});
-      if(probe.find(v=>v.frameId===0)?.result?.hint===context.hint){tabId=tab.id;break;}
-    }
-  }catch{}
-  // Existing documents also need the bridge after an extension update. New
-  // iframe navigations get it declaratively at document_start, before scripts.
-  await chrome.scripting.executeScript({target:{tabId},world:'MAIN',files:['gemini-bridge.js']});
-  const result=await chrome.scripting.executeScript({target:{tabId},world:'MAIN',func:scrapeGeminiPage,args:[{hint:context.hint,accountIndex:context.accountIndex,fresh:options.fresh===true}]});
-  const data=result.find(v=>v.frameId===0)?.result;
-  if(!data?.ok){const e=new Error(data?.error||'network');e.detail=data?.detail||'Usage page script failed';throw e;}
-  return data.data;
+
+export async function scrapeGemini(tabId,context){
+  const tabs=await chrome.tabs.query({url:['https://gemini.google.com/usage*','https://gemini.google.com/u/*/usage*']});
+  tabs.sort((a,b)=>Number(b.id===tabId)-Number(a.id===tabId));
+  for(const tab of tabs){
+    if(!Number.isInteger(tab.id)||Boolean(tab.incognito)!==Boolean(chrome.extension?.inIncognitoContext))continue;
+    if(!tab.url)continue;
+    const url=new URL(tab.url);
+    if(!/^\/(?:u\/\d+\/)?usage\/?$/.test(url.pathname))continue;
+    let data;
+    try{
+      const target={tabId:tab.id};
+      const probe=await chrome.scripting.executeScript({target,func:globalThis.LimitsCore.readPageContext});
+      const current=probe.find(v=>v.frameId===0)?.result;
+      if(current?.hint!==context.hint||current?.accountIndex!==context.accountIndex)continue;
+      // Existing documents can predate the update. Install the current bridge
+      // without navigating or replacing the user's tab.
+      await chrome.scripting.executeScript({target,world:'MAIN',files:['gemini-bridge.js']});
+      const result=await chrome.scripting.executeScript({target,world:'MAIN',func:scrapeGeminiPage,args:[{hint:context.hint,accountIndex:context.accountIndex}]});
+      data=result.find(v=>v.frameId===0)?.result;
+    }catch{continue;}
+    if(data?.ok)return data.data;
+    if(!data||data.error==='context')continue;
+    const error=new Error(data.error);error.detail=data.detail;throw error;
+  }
+  const error=new Error('format');error.detail='Open Gemini Usage limits in a tab for this account and refresh';throw error;
 }
