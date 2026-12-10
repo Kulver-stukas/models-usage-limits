@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Usage Meter — ChatGPT, Claude, Gemini, Grok",
-  "version": "0.3.8.1",
-  "version_name": "0.3.8 rev 0.1",
+  "version": "0.3.8.2",
+  "version_name": "0.3.8 rev 0.2",
   "minimum_chrome_version": "120",
   "description": "Track usage limits and remaining quotas for ChatGPT, Claude, Gemini and Grok. Toolbar badge and optional compact widget.",
   "permissions": [
@@ -55,8 +55,7 @@
         "gemini-bridge.js"
       ],
       "world": "MAIN",
-      "run_at": "document_start",
-      "all_frames": true
+      "run_at": "document_start"
     },
     {
       "matches": [

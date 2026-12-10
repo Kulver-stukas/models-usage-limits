@@ -1,8 +1,8 @@
-/* Runs before Gemini's own scripts in each matching frame. Observe only the
+/* Runs before Gemini's own scripts in each matching tab. Observe only the
  * usage GraphQL response; never forward request headers or arbitrary JSON. */
 (() => {
   if(location.hostname!=='gemini.google.com')return;
-  const version='0.3.3',old=globalThis.__usageMeterGeminiBridge;
+  const version='0.3.8.2',old=globalThis.__usageMeterGeminiBridge;
   if(old?.version===version&&old.touch())return;old?.dispose?.();
   const originalFetch=window.fetch,proto=window.XMLHttpRequest?.prototype;
   const originalOpen=proto?.open,originalSend=proto?.send,requests=new WeakMap();
@@ -33,13 +33,11 @@
       // rebuilt at replay time. Never cache the complete URL or headers.
       let variables=null;const rawVariables=u.searchParams.get('variables');
       if(rawVariables&&rawVariables.length<=4096){
-        const v=JSON.parse(rawVariables),keys=Object.keys(v||{});
-        if(keys.every(k=>['g1Request','workspaceRequest'].includes(k))&&keys.length){
-          const clean={};
-          if(v.g1Request&&Object.keys(v.g1Request).every(k=>k==='entrypoints')&&Array.isArray(v.g1Request.entrypoints)&&v.g1Request.entrypoints.every(x=>typeof x==='string'&&/^[A-Z0-9_]{1,100}$/.test(x)))clean.g1Request={entrypoints:v.g1Request.entrypoints.slice(0,16)};
-          if(v.workspaceRequest&&Object.keys(v.workspaceRequest).every(k=>k==='recommendationsForSurfaceRequests')&&Array.isArray(v.workspaceRequest.recommendationsForSurfaceRequests)&&!v.workspaceRequest.recommendationsForSurfaceRequests.length)clean.workspaceRequest={recommendationsForSurfaceRequests:[]};
-          if(Object.keys(clean).length===keys.length)variables=clean;
-        }
+        const v=JSON.parse(rawVariables),clean={};
+        if(typeof v?.includeUsageLimits==='boolean')clean.includeUsageLimits=v.includeUsageLimits;
+        if(v?.g1Request&&Object.keys(v.g1Request).every(k=>k==='entrypoints')&&Array.isArray(v.g1Request.entrypoints)&&v.g1Request.entrypoints.every(x=>typeof x==='string'&&/^[A-Z0-9_]{1,100}$/.test(x)))clean.g1Request={entrypoints:v.g1Request.entrypoints.slice(0,16)};
+        if(v?.workspaceRequest&&Object.keys(v.workspaceRequest).every(k=>k==='recommendationsForSurfaceRequests')&&Array.isArray(v.workspaceRequest.recommendationsForSurfaceRequests)&&!v.workspaceRequest.recommendationsForSurfaceRequests.length)clean.workspaceRequest={recommendationsForSurfaceRequests:[]};
+        if(Object.keys(clean).length)variables=clean;
       }
       return {signature,scoped:Boolean(path[1]),variables};
     }catch{return null;}

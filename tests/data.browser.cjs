@@ -13,7 +13,7 @@ function timelineFrame(used,reset,compressed=false){
  const header=Buffer.alloc(5);header[0]=compressed?1:0;header.writeUInt32BE(payload.length,1);return [...Buffer.concat([header,payload])];
 }
 (async()=>{
- const {scrapeGeminiPage}=await import(pathToFileURL(path.join(extension,'gemini-dom.mjs')));
+ const {scrapeGeminiPage,scrapeGemini}=await import(pathToFileURL(path.join(extension,'gemini-dom.mjs')));
  const {requestInTab,loadGemini}=await import(pathToFileURL(path.join(extension,'providers.mjs')));
  const C=globalThis.LimitsCore;
  const browser=await chromium.launch({executablePath:process.env.METER_CHROMIUM_PATH,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote']});
@@ -24,20 +24,37 @@ function timelineFrame(used,reset,compressed=false){
    const u=new URL(route.request().url());
    if(u.pathname.includes('executeQuery'))return route.fulfill({status:404,body:'not found'});
    const bars=u.pathname.endsWith('/usage');if(bars)loadedIndex=u.pathname.match(/^\/u\/(\d+)/)?.[1]||'0';
-   return route.fulfill({contentType:'text/html',body:html(mismatch&&bars?'other@example.test':'active@example.test',bars)});
+   return route.fulfill({contentType:'text/html',headers:{'X-Frame-Options':'DENY'},body:html(mismatch&&bars?'other@example.test':'active@example.test',bars)});
   });
   const gemini=await context.newPage();await gemini.goto('https://gemini.google.com/u/1/app');
-  let scope=await gemini.evaluate(C.readPageContext);assert.equal(scope.accountIndex,1);
+  const scope=await gemini.evaluate(C.readPageContext);assert.equal(scope.accountIndex,1);
+  const usage=await context.newPage();
+  const candidates=[];
+  globalThis.chrome={
+   extension:{inIncognitoContext:false},
+   tabs:{query:async()=>candidates.slice(),create:async()=>assert.fail('unexpected Usage navigation')},
+   scripting:{executeScript:async spec=>{
+    assert.equal(spec.target.tabId,2);
+    if(spec.files){await usage.addScriptTag({path:path.join(extension,spec.files[0])});return [];}
+    return [{frameId:0,result:await usage.evaluate(spec.func,spec.args?.[0])}];
+   }},
+  };
+  await assert.rejects(()=>scrapeGemini(1,scope),e=>e.detail.includes('Open Gemini Usage limits'));
+  await usage.goto('https://gemini.google.com/u/1/usage');
+  candidates.push({id:3,url:usage.url(),incognito:true},{id:2,url:usage.url(),incognito:false});
   const data=await loadGemini(scope,async spec=>{
    const r=await gemini.evaluate(requestInTab,spec);if(!r.ok){const e=new Error(r.error);e.stage=spec.kind==='bootstrap'?'Gemini bootstrap':'Gemini GraphQL';e.detail=r.detail;throw e;}return r.data;
-  },Date.now,async()=>{const r=await gemini.evaluate(scrapeGeminiPage,scope);if(!r.ok)throw new Error(r.error);return r.data;},{providerState:{geminiQuery:{signature:'old-test-signature',scoped:true}}});
+  },Date.now,()=>scrapeGemini(1,scope),{providerState:{geminiQuery:{signature:'old-test-signature',scoped:true}}});
   assert.equal(data.usage.source,'Gemini Usage page');assert.equal(data.usage.windows[0].used,24);assert.equal(data.usage.windows[1].used,0);assert.equal(data.diagnostics.attempts[0].detail,'HTTP 404');assert.equal(loadedIndex,'1');assert.equal(await gemini.locator('iframe').count(),0);
-  delayed=true;let finished=false;
-  const pending=gemini.evaluate(scrapeGeminiPage,scope).then(r=>{finished=true;return r;});await wait(750);assert.equal(finished,false);
-  const usageFrame=gemini.frames().find(f=>f.url().includes('/usage'));assert(usageFrame);await usageFrame.locator('#current').evaluate(n=>n.setAttribute('aria-valuenow','33'));
+  delayed=true;await usage.reload();let finished=false;
+  const pending=usage.evaluate(scrapeGeminiPage,scope).then(r=>{finished=true;return r;});await wait(750);assert.equal(finished,false);
+  await usage.locator('#current').evaluate(n=>n.setAttribute('aria-valuenow','33'));
   assert.equal((await pending).data.windows[0].used,33);assert.equal(await gemini.locator('iframe').count(),0);
-  delayed=false;mismatch=true;const bad=await gemini.evaluate(scrapeGeminiPage,scope);assert.equal(bad.error,'context');assert.equal(await gemini.locator('iframe').count(),0);
-  console.log('PASS: real HTTP 404 falls back to native Gemini bars, account /u/1, explicit zero, delayed DOM without false zero, mismatch rejection and iframe cleanup.');
+  delayed=false;mismatch=true;await usage.reload();
+  assert.equal((await usage.evaluate(scrapeGeminiPage,scope)).error,'context');
+  await assert.rejects(()=>scrapeGemini(1,scope),e=>e.detail.includes('for this account'));
+  delete globalThis.chrome;
+  console.log('PASS: GraphQL 404 reads verified native bars in an existing top-level Usage tab with X-Frame-Options DENY, including delayed DOM, explicit zero and account isolation.');
   // Claude observes synthetic native requests; the extension itself sends none.
   await context.route('https://claude.ai/**',r=>r.fulfill({contentType:'text/html',body:'<html><body></body></html>'}));
   const claude=await context.newPage();await claude.goto('https://claude.ai/new');
